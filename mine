@@ -1,1 +1,320 @@
 
+// Change Log:
+// v2: ノードID(Chip ID = WiFi MAC address)自動取得機能追加 -> 送信パケットに自分自身のID情報を含めるようにした
+// https://github.com/espressif/arduino-esp32/blob/master/libraries/ESP32/examples/ChipID/GetChipID/GetChipID.ino の機能を取り込む
+// M5.Axp.ScreenBreath() の設定値を変更 (最新ライブラリでは数値の範囲が変わっため)
+
+// 2026/10/6: M5StickC Plus2 用に修正
+
+// based on:
+// (1) M5StickCからのBLEデータ送信プログラム (GroveTemp-BLE-send-v2.ino)
+// https://gist.github.com/yokotalab/738a8a4ab91a1eb7ee1d5c689e1e2e2b
+// (2) M5StickC: BLEで温度データを受信 (BLE-GW-M5StickC-v2b.ino)
+// https://gist.github.com/yokotalab/5ef531c075b216a3fff648a3c85f09a9
+
+// 課題:
+// センシング & データ送信動作では、アドバタイジング動作によってデータ送信を行う。
+// このとき、アドバタイジング動作には一定時間を必要とするため、この間受信動作を
+// 行うことができていないという問題がある。
+// (現在のパラメータでは3秒間アドバタイジングを行う)
+// また、受信時のスキャン動作で現在は3秒使用する設定としているため、送信に3秒、
+// 受信に3秒を要することになり、センシング間隔は6秒以上にする必要がある。
+// 解決方法としては、(a) センシング & データ送信 と (b) データ受信 を完全に
+// 並列に動作させることが望ましいが、プログラムの構造を大きく変更する必要があるため、
+// 今後の課題となる。
+
+#include <M5StickCPlus2.h>
+#include "BLEDevice.h"
+#include <map>
+#include <iostream>
+#include <list>
+#include <string>
+
+// for send
+#include "BLEServer.h"
+#include "BLEUtils.h"
+#include "esp_sleep.h"
+
+//初期データ
+// uint32_t fnId = 0100;
+// uint32_t wdId = 0101;
+
+// Chip ID
+uint32_t chipId = 0; // uint32_t - 符号なし32bit整数型
+
+//温度センサーに関する
+// temp sensor
+const int B = 4275;               // B value of the thermistor
+const int R0 = 100000;            // R0 = 100k
+
+//受信関連の設定
+// for receive
+std::map<String, int> seq_recv; // 受信用シーケンス番号
+#define MyManufacturerId 0xffff  // test manufacturer ID
+BLEScan* pBLEScan;
+
+unsigned long start_time, elapsed_time; // for receive
+unsigned long next_time; // for send
+const long sensing_rate = 10 * 1000; // 10秒に1回センシング・データ送信
+
+//送信の設定
+// for send
+//BLEの名前
+const char* device_name = "M5StickC-Device1"; // set your device name
+
+#define T_PERIOD     3  // Transmission period (orig: 10)
+#define S_PERIOD     10  // Silent period (original: 290) (NOT USED)
+RTC_DATA_ATTR static uint8_t seq_send; // remember number of boots in RTC Memory （送信用シーケンス番号）
+
+BLEServer *pServer;
+
+// functions for sending
+// データ送信用パケット
+//setAdvData1：固定ノードIDとウェアラブルデバイスIDなどを送信する
+void setAdvData1(BLEAdvertising *pAdvertising,std::list<int>& sendPair) {
+  BLEAdvertisementData oAdvertisementData = BLEAdvertisementData();
+
+  oAdvertisementData.setFlags(0x06); // BR_EDR_NOT_SUPPORTED | LE General Discoverable Mode
+
+  int fnId = 0;
+  int wdId = 0;
+  
+  //sendPairから抜き出す処理
+  std::list<int>::iterator it = sendPair.begin();
+  fnId = *it;
+  ++it;
+  wdId = *it;
+
+  Serial.printf("setAdvData1: fnId = %d\r, wdId: %d\n", fnId, wdId);//取り出したfnIdとwdIdをシリアルモニタに表示する
+
+  String strServiceData1 = "";
+
+  strServiceData1 += (char)17;   // 長さ (12 bytes) (このデータ自体を除いた長さ。長さを間違えると通信できない)
+  strServiceData1 += (char)0xff;   // [0] AD Type 0xFF: Manufacturer specific data
+  strServiceData1 += (char)0xff;   // [1] Test Company ID low byte
+  strServiceData1 += (char)0xff;   // [2] Test Company ID high byte
+  strServiceData1 += (char)100;    // [3] パケットID
+  strServiceData1 += (char)seq_send;                // [4] シーケンス番号
+  strServiceData1 += (char)(chipId & 0xff);         // [5] Chip ID 1バイト目
+  strServiceData1 += (char)((chipId >> 8 ) & 0xff); // [6] Chip ID 2バイト目
+  strServiceData1 += (char)((chipId >> 16) & 0xff); // [7] Chip ID 3バイト目
+  strServiceData1 += (char)((chipId >> 24) & 0xff); // [8] Chip ID 2バイト目
+  strServiceData1 += (char)(fnId & 0xff);          // [9]固定ノードID1バイト目
+  strServiceData1 += (char)((fnId >> 8) & 0xff);   // [10]固定ノードID2バイト目
+  strServiceData1 += (char)((fnId >> 16) & 0xff);  // [11]固定ノードID3バイト目
+  strServiceData1 += (char)((fnId >> 24) & 0xff);  // [12]固定ノードID4バイト目
+  strServiceData1 += (char)(wdId & 0xff);          // [13]ウェアラブルデバイスID1バイト目
+  strServiceData1 += (char)((wdId >> 8) & 0xff);   // [14]ウェアラブルデバイスID2バイト目
+  strServiceData1 += (char)((wdId >> 16) & 0xff);  // [15]ウェアラブルデバイスID3バイト目
+  strServiceData1 += (char)((wdId >> 24) & 0xff);  // [16]ウェアラブルデバイスID4バイト目
+  
+  oAdvertisementData.addData(strServiceData1);
+  pAdvertising->setAdvertisementData(oAdvertisementData);
+}
+
+// sendList送信終了信号のパケット=setAdvData2
+void setAdvData2(BLEAdvertising *pAdvertising) {
+  BLEAdvertisementData oAdvertisementData = BLEAdvertisementData();  //送信用データの入れ物を作成する
+
+  oAdvertisementData.setFlags(0x06); // BR_EDR_NOT_SUPPORTED | LE General Discoverable Mode
+
+  String strServiceData2 = "";
+
+  strServiceData2 += (char)0x0C;   // 長さ (12 bytes) (このデータ自体を除いた長さ。長さを間違えると通信できない)
+  strServiceData2 += (char)0xff;   // [0] AD Type 0xFF: Manufacturer specific data
+  strServiceData2 += (char)0xff;   // [1] Test Company ID low byte
+  strServiceData2 += (char)0xff;   // [2] Test Company ID high byte
+  strServiceData2 += (char)101;    // [3] パケットID
+  strServiceData2 += (char)seq_send;                // [4] シーケンス番号
+  strServiceData2 += (char)(chipId & 0xff);         // [5] Chip ID 1バイト目
+  strServiceData2 += (char)((chipId >> 8 ) & 0xff); // [6] Chip ID 2バイト目
+  strServiceData2 += (char)((chipId >> 16) & 0xff); // [7] Chip ID 3バイト目
+  strServiceData2 += (char)((chipId >> 24) & 0xff); // [8] Chip ID 2バイト目
+  strServiceData2 += (char)0x01; // [9]リスト送信終了信号
+
+  oAdvertisementData.addData(strServiceData2);  //作成したデータをBLEの送信データに登録する
+  pAdvertising->setAdvertisementData(oAdvertisementData);
+}
+
+// sendList送信終了信号の返事の信号のパケット=setAdvData3
+void setAdvData3(BLEAdvertising *pAdvertising) {
+  BLEAdvertisementData oAdvertisementData = BLEAdvertisementData();  //返答用パケットを作成する関数を定義する
+
+  oAdvertisementData.setFlags(0x06); // BR_EDR_NOT_SUPPORTED | LE General Discoverable Mode
+
+  String strServiceData3 = "";
+
+  strServiceData3 += (char)0x0C;   // 長さ (12 bytes) (このデータ自体を除いた長さ。長さを間違えると通信できない)
+  strServiceData3 += (char)0xff;   // [0] AD Type 0xFF: Manufacturer specific data
+  strServiceData3 += (char)0xff;   // [1] Test Company ID low byte
+  strServiceData3 += (char)0xff;   // [2] Test Company ID high byte
+  strServiceData3 += (char)102;    // [3] パケットID
+  strServiceData3 += (char)seq_send;                // [4] シーケンス番号
+  strServiceData3 += (char)(chipId & 0xff);         // [5] Chip ID 1バイト目
+  strServiceData3 += (char)((chipId >> 8 ) & 0xff); // [6] Chip ID 2バイト目
+  strServiceData3 += (char)((chipId >> 16) & 0xff); // [7] Chip ID 3バイト目
+  strServiceData3 += (char)((chipId >> 24) & 0xff); // [8] Chip ID 2バイト目
+  strServiceData3 += (char)0x01; // [9]リスト送信終了信号の返事の信号
+  
+  oAdvertisementData.addData(strServiceData3);
+  pAdvertising->setAdvertisementData(oAdvertisementData);
+}
+//センサーから情報を取得するための関数: 現時点でから
+void sensing() {
+
+}
+
+//データを表示する
+void showData() {
+  int fnId = 0;
+  int wdId = 0;
+  Serial.printf("SENSING: fnId = %d\r, wdId: %d, Seq No.: %d\n",
+                fnId, wdId, seq_send);
+}
+
+//BLEでデータを送信する
+void advertise(std::list<int>& sendPair) {
+  int fnId = 0;  //固定ノードIDの変数を用意
+  int wdId = 0;  //ウェアラブルデバイスIDの変数を用意
+  BLEDevice::init(device_name);           // デバイスを初期化
+  pServer = BLEDevice::createServer();    // サーバーを生成
+
+  BLEAdvertising *pAdvertising = pServer->getAdvertising(); // アドバタイズオブジェクトを取得
+  setAdvData1(pAdvertising, sendPair);                          // アドバタイジングデーターをセット
+
+  Serial.println("SEND: Advertising start."); //送信を開始することをシリアルモニタに表示
+  // digitalWrite(M5_LED, LOW);   // turn the LED on (LOW is the voltage level)
+  M5.Power.setLed(255); // turn the LED on
+
+  pAdvertising->start();                             // アドバタイズ起動
+  delay(T_PERIOD * 1000);                            // T_PERIOD秒アドバタイズする
+  pAdvertising->stop();                              // アドバタイズ停止
+
+  Serial.println("SEND: Advertising stop.");  //送信を終了したことをシリアルモニタに表示
+  // digitalWrite(M5_LED, HIGH);  // turn the LED off by making the voltage HIGH
+  M5.Power.setLed(0); // turn the LED off
+  seq_send++; //シーケンス番号を更新(1増やす)
+}
+
+// funcion for receiving
+
+//データを受信する
+void receive() {
+  int fnId = 0;
+  int wdId = 0;
+  uint32_t sourceChipId;  //送信元のChip IDを格納する
+  std::list<int> sendPair;  //送信するIDの組み合わせを管理するリスト
+  std::list<std::list<int>> sendList;  //複数のIDの組み合わせをまとめて管理するリスト
+  std::list<std::list<int>> haveList;  //保有しているID情報を管理するためのリスト:大きい表=havelistに関する処理がされていない
+
+  BLEScanResults *foundDevices = pBLEScan->start(3);  // スキャンする
+  int count = foundDevices->getCount();
+  for (int i = 0; i < count; i++) {
+    BLEAdvertisedDevice d = foundDevices->getDevice(i);
+    String address = d.getAddress().toString(); // BLEデバイスのアドレスを取得
+    //    Serial.printf("# DEBUG: address = %s\r\n", address.c_str()); // 取得したアドレスを表示
+
+    if (d.haveManufacturerData()) {  // ManufacturerDataがあるパケットを探す
+      String data = d.getManufacturerData();
+      int manu = data[1] << 8 | data[0];
+      // カンパニーIDが0xFFFFで、シーケンス番号が新しいものを探す (デバイスアドレスごとに区別)
+      if (manu == MyManufacturerId && seq_recv[address] != data[3]) {
+        seq_recv[address] = data[3];
+        sourceChipId = data[7] << 24 | data[6] << 16 | data[5] << 8 | data[4];
+        if (data[2] == 100){
+          //なくすべき場所（デモ用）
+        }
+
+        if (data[2] == 101) {
+          // data[2] == 102を返す
+        }
+
+        M5.Lcd.fillScreen(BLACK);   // 背景を黒にする
+        M5.Lcd.setCursor(0, 0, 1);
+        M5.Lcd.printf("from: %d\r\n", sourceChipId);
+        M5.Lcd.printf("seq_recv: %d\r\n", seq_recv[address]);
+        M5.Lcd.printf("fnId: %d\r\n", fnId);
+        M5.Lcd.printf("wdId: %d\r\n", wdId);
+
+        Serial.printf("RECV: from = %d, seq_recv = %d, fnId = %d, wdId = %d\n",
+                      sourceChipId, seq_recv[address], fnId, wdId);
+      }
+    }
+  }
+}
+
+
+//
+void setup() {
+  seq_send = 1;//送った回数を数える
+  std::list<int> sendPair;
+  std::list<std::list<int>> sendList;  //送るデータ
+  std::list<std::list<int>> haveList;  //持っているリスト
+  // pinMode(M5_LED, OUTPUT); // initialize digital pin M5_LED as an output
+  pinMode(33, ANALOG); // set analog input mode (12-bit ADC)
+
+  start_time = millis(); //送る時間の調整の変数
+  next_time = start_time + sensing_rate;
+
+  Serial.begin(115200);
+
+  // Get chip ID
+  for(int i=0; i<17; i=i+8) {
+	  chipId |= ((ESP.getEfuseMac() >> (40 - i)) & 0xff) << i;
+	}
+	Serial.printf("ESP32 Chip model = %s Rev %d\n", ESP.getChipModel(), ESP.getChipRevision());
+	Serial.printf("This chip has %d cores\n", ESP.getChipCores());
+  Serial.print("Chip ID: "); Serial.println(chipId);
+
+  M5.begin();//画面設定
+  //M5.Axp.ScreenBreath(50);    // 画面の輝度を設定 (0-100; 100が最も明るい; 以前は 7-12 だった)
+  M5.Display.setBrightness(128); // 画面の輝度を設定 (0-255); 明るすぎないかどうか要確認
+  M5.Lcd.setRotation(3);      // 左を上にする
+  M5.Lcd.setTextSize(2);      // 文字サイズを2にする
+  M5.Lcd.fillScreen(BLACK);   // 背景を黒にする
+
+  BLEDevice::init("");　//BLE機能の初期化、BLE通信を使用できる状態にする
+  pBLEScan = BLEDevice::getScan();　//格納
+  pBLEScan->setActiveScan(false);
+
+  // // fnIdの取得
+  // for(int i=0; i<17; i=i+8) {
+	//   fnId |= ((ESP.getEfuseMac() >> (40 - i)) & 0xff) << i;
+	// }
+
+
+
+  //sendList = [[FN1, WD1],[FN1,WD2]];  //FM=固定ノード,WD=ウェアラブルデバイス　[[WD1はFN1に所属している]]
+  int fnId = 101;
+  std::list<int> wdIdList{201, 202};  //wdIdList=ウェアラブルデバイスIDリスト,fiId=fixed nodeID, wdidを[201,202]で初期化
+	
+	//fnid←101,wdidlist=[201,202]
+	//[[101,201],[101,202]]
+
+  //sendListに追加
+  for (auto wdId : wdIdList) {
+    std::list<int> sendPair = {fnId, wdId};
+    advertise(sendPair);　　//データを送っている=advertis(sendPairという中身を送っている)
+    sendList.push_back(sendPair); //push_back=
+  }
+
+  // haveList = [[FN1, WD1],[FN1,WD2],[FN2,WD3]]  //最終的に持つ情報[最終的に目指すところ]
+  // 各固定ノードが管理するWDのリスト+送られたWDリスト
+  //haveList.push_back(sendList);
+
+	//setadvdata2,3は使用されていない//recieve＝未完成
+}
+
+void loop() {
+  // // --- send section
+  // if (millis() >= next_time) {
+  //   next_time += sensing_rate; // 次のセンシング時刻
+  //   sensing();
+  //   showData();
+  //   advertise(); //setAdvData()呼び出し
+  //   seq_send++; // シーケンス番号を更新
+  // }
+
+  // // --- receive section
+  // receive();
+}
