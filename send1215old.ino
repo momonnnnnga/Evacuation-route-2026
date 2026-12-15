@@ -81,13 +81,13 @@ void setAdvData1(
     // シーケンス番号
     strServiceData += (char)seq_send;
 
-    // Chip ID（4バイト）
+    // Chip ID
     strServiceData += (char)(chipId & 0xff);
     strServiceData += (char)((chipId >> 8) & 0xff);
     strServiceData += (char)((chipId >> 16) & 0xff);
     strServiceData += (char)((chipId >> 24) & 0xff);
 
-    // 固定ノードID（4バイト）
+    // 固定ノードID
     strServiceData += (char)(sendData.fnId & 0xff);
     strServiceData += (char)((sendData.fnId >> 8) & 0xff);
     strServiceData += (char)((sendData.fnId >> 16) & 0xff);
@@ -180,9 +180,9 @@ void setup() {
     // ====================================
 
     FixedNodeInfo sendData(
-        101,                 // 固定ノードID
-        {201, 205, 230},     // WD IDリスト
-        1                    // 故障情報
+        1,                 // 固定ノードID
+        {1,2,3},     // WD IDリスト
+        1       // 故障情報
     );
 
     // ====================================
