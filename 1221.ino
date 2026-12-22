@@ -24,7 +24,7 @@ class FixedNodeInfo {
 public:
   int fnId;
   std::list<int> wdIdList;
-  int faultFlag;  // 0: 正常(False), 1: 故障(True)
+  int faultFlag;  // 0: 正常(F), 1: 故障(T)
 
   FixedNodeInfo(int fn, std::list<int> wdList, int fault) {
     fnId = fn;
@@ -75,7 +75,8 @@ void setAdvDataFault(BLEAdvertising *pAdv, int fnId, int faultFlag) {
   BLEAdvertisementData oAdvertisementData = BLEAdvertisementData();
   oAdvertisementData.setFlags(0x06);
 
-  Serial.printf("setAdvDataFault (ID:103): fnId=%d, faultFlag=%d, seq=%d\n", fnId, faultFlag, seq_send);
+  Serial.printf("setAdvDataFault (ID:103): fnId=%d, faultFlag=%s(%d), seq=%d\n",
+                fnId, faultFlag == 1 ? "T" : "F", faultFlag, seq_send);
 
   String strServiceData = "";
   strServiceData += (char)15;                         // 長さ (以降15バイト)
@@ -92,7 +93,7 @@ void setAdvDataFault(BLEAdvertising *pAdv, int fnId, int faultFlag) {
   strServiceData += (char)((fnId >> 8) & 0xff);       // [10]
   strServiceData += (char)((fnId >> 16) & 0xff);      // [11]
   strServiceData += (char)((fnId >> 24) & 0xff);      // [12]
-  strServiceData += (char)(faultFlag & 0xff);         // [13] 故障フラグ (0:正常, 1:故障)
+  strServiceData += (char)(faultFlag & 0xff);         // [13] 故障フラグ (0:正常/F, 1:故障/T)
 
   oAdvertisementData.addData(strServiceData);
   pAdv->setAdvertisementData(oAdvertisementData);
@@ -185,13 +186,14 @@ void setup() {
   pServer = BLEDevice::createServer();
   pAdvertising = pServer->getAdvertising();
 
-  // 送信する固定ノードの情報を作成: [101, {201, 205, 230}, 1]
-  FixedNodeInfo sendData(101, {201, 205, 230}, 1);
+  // 送信する固定ノードの情報を作成: [2, {3, 4, 5}, F(0)]
+  FixedNodeInfo sendData(2, {3, 4, 5}, 0);
 
   // 送信実行
   M5.Lcd.fillScreen(BLACK);
   M5.Lcd.setCursor(0, 0);
-  M5.Lcd.printf("Sending FN:%d\nFault:%d", sendData.fnId, sendData.faultFlag);
+  M5.Lcd.printf("Sending FN:%d\nFault:%s",
+                sendData.fnId, sendData.faultFlag == 1 ? "T" : "F");
 
   sendNodeInfo(sendData);
 
