@@ -24,7 +24,7 @@ class FixedNodeInfo {
 public:
   int fnId;
   std::list<int> wdIdList;
-  int faultFlag; // 0: 正常(False), 1: 故障(True)
+  int faultFlag;  // 0: 正常(False), 1: 故障(True)
 
   FixedNodeInfo(int fn, std::list<int> wdList, int fault) {
     fnId = fn;
