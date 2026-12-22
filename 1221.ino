@@ -197,7 +197,7 @@ void setup() {
 
   sendNodeInfo(sendData);
 
-  M5.Lcd.println("\nDone!");
+  M5.Lcd.println("\nDone");
   Serial.println("=== ALL SEND COMPLETE ===");
 }
 
