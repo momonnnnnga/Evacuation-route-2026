@@ -15,7 +15,7 @@ std::map<String, int> seq_recv; // 送信元ごとの最新シーケンス番号
 #define MyManufacturerId 0xffff
 BLEScan* pBLEScan = nullptr;
 
-// 送信（返答）の設定
+// 返答の設定
 const char* device_name = "M5StickC-Receiver";
 #define T_PERIOD 3 // 返答パケット(ID:102)のアドバタイズ秒数
 RTC_DATA_ATTR static uint8_t seq_send;
@@ -44,7 +44,7 @@ public:
 std::map<int, FixedNodeInfo> haveList;
 
 // --------------------------------------------------
-// ⑤ 受信完了通知パケット (パケットID: 102)
+// 受信完了通知パケット (パケットID: 102)
 // --------------------------------------------------
 void setAdvData3(BLEAdvertising *pAdv) {
   BLEAdvertisementData oAdvertisementData = BLEAdvertisementData();
@@ -70,7 +70,7 @@ void setAdvData3(BLEAdvertising *pAdv) {
 }
 
 // --------------------------------------------------
-// 返答（ID: 102）をアドバタイズ送信する関数
+// 返答（ID: 102）を送信する関数
 // --------------------------------------------------
 void sendAck() {
   setAdvData3(pAdvertising);
@@ -154,26 +154,26 @@ void receive() {
         uint32_t sourceChipId = ((uint8_t)data[7] << 24) | ((uint8_t)data[6] << 16) |
                                 ((uint8_t)data[5] << 8) | (uint8_t)data[4];
 
-        // ② パケットIDの確認と分類
+        // パケットIDの確認と分類
         if (pktId == 100 && data.length() >= 16) {
-          // ① 所属情報パケット: [fnId, wdId]
+          // 所属情報パケット: [fnId, wdId]
           int fnValue = ((uint8_t)data[11] << 24) | ((uint8_t)data[10] << 16) |
                         ((uint8_t)data[9] << 8) | (uint8_t)data[8];
           int wdValue = ((uint8_t)data[15] << 24) | ((uint8_t)data[14] << 16) |
                         ((uint8_t)data[13] << 8) | (uint8_t)data[12];
 
-          // ③ 分割データの蓄積
+          // 分割データの蓄積
           addWdId(fnValue, wdValue);
           Serial.printf("RECV (ID:100): from=%u, seq=%d, fnId=%d, wdId=%d\n",
                         sourceChipId, seq, fnValue, wdValue);
 
         } else if (pktId == 103 && data.length() >= 13) {
-          // ② 故障フラグパケット: [fnId, faultFlag]
+          // 故障フラグパケット: [fnId, faultFlag]
           int fnValue = ((uint8_t)data[11] << 24) | ((uint8_t)data[10] << 16) |
                         ((uint8_t)data[9] << 8) | (uint8_t)data[8];
           int faultValue = (uint8_t)data[12];
 
-          // ③ 故障フラグの更新（既存の wdIdList は削除せず維持）
+          // 故障フラグの更新（既存の wdIdList は削除せず維持）
           if (haveList.find(fnValue) == haveList.end()) {
             haveList[fnValue] = FixedNodeInfo(fnValue, {}, faultValue);
           } else {
@@ -183,7 +183,7 @@ void receive() {
                         sourceChipId, seq, fnValue, faultValue == 1 ? "T" : "F");
 
         } else if (pktId == 101) {
-          // ③ 送信終了通知パケット受信 -> ④再構成データ表示 & ⑤受信完了通知(102)送信
+          // 送信終了通知パケット受信 受信完了通知(102)送信
           Serial.printf("RECV (ID:101): END signal from=%u, seq=%d\n", sourceChipId, seq);
           printHaveList();
           sendAck();
@@ -215,7 +215,7 @@ void setup() {
   M5.Lcd.setCursor(0, 0);
   M5.Lcd.println("Waiting to RECV...");
 
-  // BLE初期化（setupで1回だけ行う）
+  // BLE初期化
   BLEDevice::init(device_name);
   pServer = BLEDevice::createServer();
   pAdvertising = pServer->getAdvertising();
